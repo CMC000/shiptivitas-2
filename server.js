@@ -51,7 +51,7 @@ const validateId = (id) => {
  * @param {any} priority
  */
 const validatePriority = (priority) => {
-  if (Number.isNaN(priority)) {
+  if (Number.isNaN(priority) || priority < 1) {
     return {
       valid: false,
       messageObj: {
@@ -95,7 +95,7 @@ app.get('/api/v1/clients/:id', (req, res) => {
   const id = parseInt(req.params.id , 10);
   const { valid, messageObj } = validateId(id);
   if (!valid) {
-    res.status(400).send(messageObj);
+    return res.status(400).send(messageObj);
   }
   return res.status(200).send(db.prepare('select * from clients where id = ?').get(id));
 });
@@ -118,7 +118,7 @@ app.put('/api/v1/clients/:id', (req, res) => {
   const id = parseInt(req.params.id , 10);
   const { valid, messageObj } = validateId(id);
   if (!valid) {
-    res.status(400).send(messageObj);
+    return res.status(400).send(messageObj);
   }
 
   let { status, priority } = req.body;
@@ -127,7 +127,68 @@ app.put('/api/v1/clients/:id', (req, res) => {
 
   /* ---------- Update code below ----------*/
 
+  // Validate the new status, if one was sent
+  if (status !== undefined && status !== 'backlog' && status !== 'in-progress' && status !== 'complete') {
+    return res.status(400).send({
+      'message': 'Invalid status provided.',
+      'long_message': 'Status can only be one of the following: [backlog | in-progress | complete].',
+    });
+  }
 
+  // Validate the new priority, if one was sent
+  if (priority !== undefined) {
+    priority = parseInt(priority, 10);
+    const priorityCheck = validatePriority(priority);
+    if (!priorityCheck.valid) {
+      return res.status(400).send(priorityCheck.messageObj);
+    }
+  }
+
+  const oldStatus = client.status;
+  const newStatus = status || oldStatus;
+
+  // Same swimlane and no new position: nothing to change
+  if (newStatus === oldStatus && priority === undefined) {
+    return res.status(200).send(clients);
+  }
+
+  const byPriority = (a, b) => a.priority - b.priority;
+
+  // The lane the client leaves, without the client, in priority order
+  const oldLane = clients
+    .filter(c => c.status === oldStatus && c.id !== client.id)
+    .sort(byPriority);
+
+  // The lane the client joins, without the client, in priority order
+  const newLane = newStatus === oldStatus
+    ? oldLane
+    : clients.filter(c => c.status === newStatus).sort(byPriority);
+
+  // With no priority, the client goes to the bottom of the lane.
+  // A priority past the end of the lane also puts it at the bottom.
+  const position = priority === undefined
+    ? newLane.length + 1
+    : Math.min(priority, newLane.length + 1);
+  newLane.splice(position - 1, 0, { ...client, status: newStatus });
+
+  // Renumber both lanes 1..n and save every row whose status or priority changed
+  const updateClient = db.prepare('update clients set status = ?, priority = ? where id = ?');
+  const saveLane = (lane) => {
+    lane.forEach((c, index) => {
+      const original = clients.find(o => o.id === c.id);
+      if (original.status !== c.status || original.priority !== index + 1) {
+        updateClient.run(c.status, index + 1, c.id);
+      }
+    });
+  };
+  db.transaction(() => {
+    if (newLane !== oldLane) {
+      saveLane(oldLane);
+    }
+    saveLane(newLane);
+  })();
+
+  clients = db.prepare('select * from clients').all();
 
   return res.status(200).send(clients);
 });
