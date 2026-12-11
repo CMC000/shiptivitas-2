@@ -13,7 +13,10 @@ app.get('/', (req, res) => {
 const db = new Database('./clients.db');
 
 // Don't forget to close connection when server gets terminated
-const closeDb = () => db.close();
+const closeDb = () => {
+  db.close();
+  process.exit(0);
+};
 process.on('SIGTERM', closeDb);
 process.on('SIGINT', closeDb);
 
